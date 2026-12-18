@@ -1,0 +1,50 @@
+name: Sync catalog
+
+on:
+  schedule:
+    - cron: "17 */6 * * *" # every six hours
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Download everything again instead of only what changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test the sync tool
+        run: go test ./...
+
+      - name: Sync with conjectures.claude.com
+        env:
+          FULL: ${{ inputs.full && '-full' || '' }}
+        run: go run ./cmd/sync $FULL -summary-file "$RUNNER_TEMP/summary.txt"
+
+      - name: Commit and push changes
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The catalog has not changed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -F "$RUNNER_TEMP/summary.txt"
+          git push
+          cat "$RUNNER_TEMP/summary.txt" >> "$GITHUB_STEP_SUMMARY"
