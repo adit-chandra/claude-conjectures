@@ -526,11 +526,14 @@ func (b *builder) staticPages(meta PagesMeta) (map[string]string, []string, erro
 
 func (b *builder) rootReadme(intro []string, pageTitles map[string]string) string {
 	out := []string{"# Claude Conjectures",
-		"> A Markdown mirror of <" + Site + ">, kept in sync automatically. The website is the authoritative source."}
+		"This unofficial mirror makes the Claude Conjectures catalog easier for AI agents and people to search, read, and cite. Each conjecture has its own Markdown file and figures, so you can explore the catalog offline after cloning the repository.",
+		"To browse by topic, open a chapter below. For programmatic access, start with [`data/index.json`](data/index.json) and follow each version’s `path` relative to [`data/`](data) to read the full JSON record.",
+		"The mirror syncs automatically. [Anthropic’s website](" + Site + ") is the authoritative source."}
 	if len(intro) == 0 {
-		intro = []string{fallbackIntro}
+		out = append(out, fallbackIntro)
+	} else {
+		out = append(out, "## About the catalog", "From [Claude Conjectures]("+Site+")", quote(strings.Join(intro, "\n\n")))
 	}
-	out = append(out, intro...)
 	out = append(out, "## Catalogs")
 	for _, cat := range b.layout.Catalogs {
 		head := "### [" + cat.Label() + "](" + cat.Readme() + ")"

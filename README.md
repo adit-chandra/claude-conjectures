@@ -1,10 +1,18 @@
 # Claude Conjectures
 
-> A Markdown mirror of <https://conjectures.claude.com>, kept in sync automatically. The website is the authoritative source.
+This unofficial mirror makes the Claude Conjectures catalog easier for AI agents and people to search, read, and cite. Each conjecture has its own Markdown file and figures, so you can explore the catalog offline after cloning the repository.
 
-Scientists at Anthropic have been working with Claude to search public scientific data for noteworthy patterns. This work has produced tens of thousands of candidate discoveries in biology. We call the most promising of these candidates “conjectures”—statements that are supported by strong evidence, but that haven’t been confirmed experimentally. We’re sharing a curated list of conjectures on this site.
+To browse by topic, open a chapter below. For programmatic access, start with [`data/index.json`](data/index.json) and follow each version’s `path` relative to [`data/`](data) to read the full JSON record.
 
-Experimental testing is the next important stage to determine which conjectures hold up. So we’re inviting scientists to investigate them—and providing up to $100 million in grants to support their work. If a conjecture is relevant to their field, or they’re already exploring a closely related idea, they can apply for a grant to pursue it by following the instructions on each conjecture’s page.
+The mirror syncs automatically. [Anthropic’s website](https://conjectures.claude.com) is the authoritative source.
+
+## About the catalog
+
+From [Claude Conjectures](https://conjectures.claude.com)
+
+> Scientists at Anthropic have been working with Claude to search public scientific data for noteworthy patterns. This work has produced tens of thousands of candidate discoveries in biology. We call the most promising of these candidates “conjectures”—statements that are supported by strong evidence, but that haven’t been confirmed experimentally. We’re sharing a curated list of conjectures on this site.
+>
+> Experimental testing is the next important stage to determine which conjectures hold up. So we’re inviting scientists to investigate them—and providing up to $100 million in grants to support their work. If a conjecture is relevant to their field, or they’re already exploring a closely related idea, they can apply for a grant to pursue it by following the instructions on each conjecture’s page.
 
 ## Catalogs
 
