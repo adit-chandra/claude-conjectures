@@ -52,7 +52,7 @@ In published work, please cite the conjecture as you would any other article or 
 
 **Background**
 
-[Announcement blog post](https://www.anthropic.com/conjectures), [Technical paper](https://www.anthropic.com/document/scaling-agentic-discovery-reveals-anomalous-biological-phenomena)
+[Announcement blog post](https://www.anthropic.com/conjectures), [Technical paper](https://www.biorxiv.org/content/10.64898/2026.12.17.774882v1)
 
 **Grants**
 

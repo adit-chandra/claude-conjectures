@@ -56,7 +56,7 @@ We’re sharing this code as is, alongside our research. We don’t plan to main
 
 ## Citing and credits
 
-1. <a id="ref-1"></a>The methods paper of Claude Conjectures (2026), https://www.anthropic.com/document/scaling-agentic-discovery-reveals-anomalous-biological-phenomena. To cite the code, give its version (0.3.1) and address, https://github.com/anthropics/via-align. Full credits are in METHODS.md and NOTICE in the repository.
+1. <a id="ref-1"></a>The methods paper of Claude Conjectures (2026), https://www.biorxiv.org/content/10.64898/2026.12.17.774882v1. To cite the code, give its version (0.3.1) and address, https://github.com/anthropics/via-align. Full credits are in METHODS.md and NOTICE in the repository.
 2. <a id="ref-2"></a>AlphaFold Data Copyright (2022) DeepMind Technologies Limited, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), alphafold.ebi.ac.uk (Jumper et al. 2021, doi:10.1038/s41586-021-03819-2; Varadi et al. 2024, doi:10.1093/nar/gkad1011). Clusters from Barrio-Hernandez et al. 2023, doi:10.1038/s41586-023-06510-w.
 3. <a id="ref-3"></a>DALI: score (Holm and Sander 1993, doi:10.1006/jmbi.1993.1489); domains (Holm and Sander 1994, doi:10.1002/prot.340190309); Z-score (Holm 2020, doi:10.1002/pro.3749); DaliLite v5, used in the tests (Holm 2019, doi:10.1093/bioinformatics/btz536).
 4. <a id="ref-4"></a>Test pairs: ECOD (Cheng et al. 2014, doi:10.1371/journal.pcbi.1003926); Pfam 39.0 (Paysan-Lafosse et al. 2025, doi:10.1093/nar/gkae997).
