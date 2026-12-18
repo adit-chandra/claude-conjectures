@@ -1,3 +1,19 @@
+# Everything the sync generates is tracked on purpose, including data/ (see SYNC.md).
+# Only local leftovers are ignored.
+
+# interrupted downloads
 *.part
+
+# compiled sync tool
 /sync
+*.test
+
+# optional local figure cache (go run ./cmd/sync -asset-cache .cache)
+/.cache/
+
+# OS and editor files
 .DS_Store
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json

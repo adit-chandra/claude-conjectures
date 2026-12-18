@@ -379,8 +379,11 @@ func linkCitations(md string, refCount int) string {
 				continue
 			}
 		}
-		if end < len(md) && (md[end] == '(' || md[end] == ':' || isWordByte(md[end])) {
+		if end < len(md) && (md[end] == '(' || isWordByte(md[end])) {
 			continue
+		}
+		if end < len(md) && md[end] == ':' && (start == 0 || md[start-1] == '\n') {
+			continue // a link reference definition
 		}
 		b.WriteString(md[last:start])
 		fmt.Fprintf(&b, "[[%d]](#ref-%d)", n, n)

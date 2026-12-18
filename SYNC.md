@@ -60,6 +60,22 @@ Set the `CHROME` environment variable if Chrome is not in a standard location.
 
 Because step 3 depends only on `data/`, the same data always gives the same files.
 
+## What is tracked in git
+
+Everything the sync produces is committed, including the three kinds of file under
+`data/` that look like build inputs:
+
+- `data/index.json` and the `page.json` files. The sync compares the new index with the
+  committed one to work out what changed, and downloads only page files it does not
+  have. Without them every run would start from nothing. They also keep earlier versions
+  of a conjecture, and let the Markdown be rebuilt offline.
+- `data/pages/`. These let a sync skip Chrome when the site has not been rebuilt, and
+  keep the static pages intact if rendering fails.
+- `data/manifest.json`. This is how a sync knows which old files to delete.
+
+`.gitignore` covers only local leftovers: interrupted downloads (`*.part`), a compiled
+`sync` binary, an optional local figure cache (`.cache/`), and OS and editor files.
+
 ## Layout
 
 | Path | Contents |
