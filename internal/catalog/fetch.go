@@ -25,19 +25,30 @@ var (
 	skipFiles = map[string]bool{"share.png": true}
 )
 
-// writeFile writes data only when it differs from what is on disk.
+// writeFile replaces changed files by rename. Never truncate the destination,
+// which may be a hard link to a file in the live checkout.
 func writeFile(path string, data []byte) (changed bool, err error) {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
 		return false, nil
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
-	tmp := path + ".part"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".sync-*.part")
+	if err != nil {
 		return false, err
 	}
-	return true, os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return false, err
+	}
+	err = os.Rename(tmp.Name(), path)
+	return err == nil, err
 }
 
 // writeJSON stores JSON re-indented (key order kept) so that git diffs are readable.
@@ -83,23 +94,40 @@ func versionPath(c *Conjecture, v Version) string {
 }
 
 func currentVersion(c *Conjecture) Version {
-	best := Version{Version: c.CurrentVersion}
 	for _, v := range c.Versions {
 		if v.Version == c.CurrentVersion {
 			return v
 		}
 	}
-	for _, v := range c.Versions {
-		if v.Version >= best.Version {
-			best = v
+	return Version{} // validateIndex rejects this before fetching or rendering
+}
+
+// pagePaths lists the repository-relative files owned by a validated index.
+func pagePaths(idx *Index) map[string]bool {
+	paths := make(map[string]bool)
+	if idx != nil {
+		for i := range idx.Conjectures {
+			c := &idx.Conjectures[i]
+			for _, v := range c.Versions {
+				paths["data/"+versionPath(c, v)] = true
+			}
 		}
 	}
-	return best
+	return paths
 }
 
 // FetchData downloads index.json and every page.json it lists into data/.
 func FetchData(repo string, full bool, logf func(string, ...any)) (*Index, error) {
 	dataDir := filepath.Join(repo, "data")
+	old, err := LoadIndex(repo)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
+		if err := validateIndex(old); err != nil {
+			return nil, fmt.Errorf("local index.json: %w", err)
+		}
+	}
 	raw, err := get("data/index.json")
 	if err != nil {
 		return nil, err
@@ -111,37 +139,37 @@ func FetchData(repo string, full bool, logf func(string, ...any)) (*Index, error
 	if err := json.Unmarshal(raw, &idx); err != nil {
 		return nil, fmt.Errorf("index.json: %w", err)
 	}
-	if idx.Format != 1 {
-		logf("warning: index.json format is %d; this tool was written for format 1", idx.Format)
+	if err := validateIndex(&idx); err != nil {
+		return nil, fmt.Errorf("remote index.json: %w", err)
 	}
-	if len(idx.Conjectures) == 0 || len(idx.Collections) == 0 {
-		return nil, errors.New("index.json lists no conjectures or no catalogs; refusing to sync")
-	}
-	wanted := map[string]bool{}
+	obsolete := pagePaths(old)
 	fetched := 0
 	for i := range idx.Conjectures {
 		c := &idx.Conjectures[i]
-		if !idRE.MatchString(c.ID) {
-			return nil, fmt.Errorf("unexpected conjecture id %q", c.ID)
-		}
 		for _, v := range c.Versions {
 			relPath := versionPath(c, v)
 			out := filepath.Join(dataDir, filepath.FromSlash(relPath))
-			wanted[relPath] = true
-			if _, err := os.Stat(out); err == nil && !full {
+			delete(obsolete, "data/"+relPath)
+			_, cacheErr := loadPage(repo, c, v)
+			if cacheErr == nil && !full {
 				continue
+			}
+			if cacheErr != nil && !errors.Is(cacheErr, fs.ErrNotExist) {
+				logf("warning: refreshing invalid cached %s: %v", relPath, cacheErr)
 			}
 			body, err := get("data/" + relPath)
 			if err != nil {
 				return nil, err
 			}
 			if body == nil {
-				if v.Version == c.CurrentVersion {
-					return nil, fmt.Errorf("current version missing on the site: %s", relPath)
+				if v.Version == c.CurrentVersion || cacheErr != nil {
+					return nil, fmt.Errorf("listed version missing on the site: %s", relPath)
 				}
-				logf("warning: %s is listed but missing on the site", relPath)
-				delete(wanted, relPath)
+				logf("warning: %s is missing on the site, keeping validated historical copy", relPath)
 				continue
+			}
+			if _, err := decodePage(body, c, v); err != nil {
+				return nil, fmt.Errorf("%s: %w", relPath, err)
 			}
 			if err := writeJSON(out, body); err != nil {
 				return nil, err
@@ -152,20 +180,13 @@ func FetchData(repo string, full bool, logf func(string, ...any)) (*Index, error
 	}
 	logf("data: %d conjectures, %d page file(s) downloaded", len(idx.Conjectures), fetched)
 
-	// Drop page files the index no longer lists (withdrawn conjectures or versions).
-	cDir := filepath.Join(dataDir, "c")
-	var stale []string
-	filepath.WalkDir(cDir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if r, _ := filepath.Rel(dataDir, p); !wanted[filepath.ToSlash(r)] {
-				stale = append(stale, p)
-			}
+	// Only the previous index can establish ownership of obsolete page files.
+	for rel := range obsolete {
+		file := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("remove obsolete page: %w", err)
 		}
-		return nil
-	})
-	for _, p := range stale {
-		os.Remove(p)
-		removeEmptyParents(filepath.Dir(p), cDir)
+		removeEmptyParents(filepath.Dir(file), filepath.Join(dataDir, "c"))
 	}
 	return &idx, writeJSON(filepath.Join(dataDir, "index.json"), raw)
 }
@@ -198,7 +219,7 @@ func fileMatches(path, sha string, size int64) bool {
 
 // ensureAsset makes sure dest holds the file published at data/<sitePath>. The site path
 // embeds the file's sha256 and size, so an existing file is verified, not downloaded again.
-func ensureAsset(dest, sitePath, cacheDir string, offline bool) (string, error) {
+func ensureAsset(dest, sitePath string, opts BuildOptions, moved map[string]string) (string, error) {
 	m := filePathRE.FindStringSubmatch(sitePath)
 	if m == nil {
 		return "", fmt.Errorf("unexpected file path %q", sitePath)
@@ -208,9 +229,12 @@ func ensureAsset(dest, sitePath, cacheDir string, offline bool) (string, error) 
 	if fileMatches(dest, sha, size) {
 		return "kept", nil
 	}
-	if cacheDir != "" {
-		cached := filepath.Join(cacheDir, filepath.FromSlash(sitePath))
-		if fileMatches(cached, sha, size) {
+	candidates := []string{moved[sha]}
+	if opts.AssetCache != "" {
+		candidates = append(candidates, filepath.Join(opts.AssetCache, filepath.FromSlash(sitePath)))
+	}
+	for _, cached := range candidates {
+		if cached != "" && fileMatches(cached, sha, size) {
 			data, err := os.ReadFile(cached)
 			if err != nil {
 				return "", err
@@ -219,7 +243,7 @@ func ensureAsset(dest, sitePath, cacheDir string, offline bool) (string, error) 
 			return "cached", err
 		}
 	}
-	if offline {
+	if opts.Offline {
 		return "", fmt.Errorf("%s is missing and -offline was given", dest)
 	}
 	data, err := get("data/" + sitePath)

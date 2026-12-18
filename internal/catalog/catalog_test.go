@@ -13,7 +13,7 @@ func TestLinkCitations(t *testing.T) {
 		"see [1](https://example.com)":   "see [1](https://example.com)",
 	}
 	for in, want := range cases {
-		if got := linkCitations(in, 3); got != want {
+		if got := linkCitations(in, set("1", "2", "3")); got != want {
 			t.Errorf("linkCitations(%q) = %q, want %q", in, got, want)
 		}
 	}

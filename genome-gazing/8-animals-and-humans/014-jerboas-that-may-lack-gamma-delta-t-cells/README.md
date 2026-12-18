@@ -189,7 +189,7 @@ Vertebrates · Gene evolution · Immunity and defense · Gene gain and loss · I
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 7)
 
 ---
 

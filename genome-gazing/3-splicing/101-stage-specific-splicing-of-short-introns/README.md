@@ -207,7 +207,7 @@ Protists and algae · RNA processing · Gene regulation · Splicing and RNA proc
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 3)
 
 ---
 

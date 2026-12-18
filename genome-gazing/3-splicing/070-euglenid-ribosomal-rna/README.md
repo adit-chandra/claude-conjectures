@@ -191,7 +191,7 @@ Protists and algae · RNA editing · Code and translation · Marine · RNA editi
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 3)
 
 ---
 

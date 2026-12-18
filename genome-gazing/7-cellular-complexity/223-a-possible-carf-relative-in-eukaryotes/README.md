@@ -171,7 +171,7 @@ Protists and algae · RNA-guided systems · Gene evolution · Protein structure 
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 2)
 
 ---
 

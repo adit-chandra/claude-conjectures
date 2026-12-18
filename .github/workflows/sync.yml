@@ -11,7 +11,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: sync-catalog
@@ -21,8 +21,12 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v5
         with:
@@ -33,18 +37,56 @@ jobs:
 
       - name: Sync with conjectures.claude.com
         env:
-          FULL: ${{ inputs.full && '-full' || '' }}
-        run: go run ./cmd/sync $FULL -summary-file "$RUNNER_TEMP/summary.txt"
+          FULL: ${{ inputs.full && 'true' || 'false' }}
+        run: |
+          mkdir "$RUNNER_TEMP/catalog"
+          go run ./cmd/sync "-full=$FULL" -summary-file "$RUNNER_TEMP/catalog/summary.txt"
 
-      - name: Commit and push changes
+      - name: Prepare catalog changes
+        id: diff
         run: |
           git add -A
           if git diff --cached --quiet; then
             echo "The catalog has not changed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          git diff --cached --binary --no-renames > "$RUNNER_TEMP/catalog/changes.patch"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: catalog
+          path: ${{ runner.temp }}/catalog/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: ${{ runner.temp }}/catalog/
+
+      - name: Verify staged files and publish
+        run: |
+          # Keep the verifier and working tree from the original checkout.
+          git apply --cached --whitespace=nowarn "$RUNNER_TEMP/catalog/changes.patch"
+          summary="$RUNNER_TEMP/catalog/summary.txt"
+          python3 .github/scripts/check-sync.py
+          if [ "$(cat "$summary")" = "Sync catalog" ]; then
+            echo "Sync catalog files" > "$summary"
+            echo >> "$summary"
+            git diff --cached --stat >> "$summary"
+          fi
           git -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit --quiet -F "$RUNNER_TEMP/summary.txt"
+              commit --quiet -F "$summary"
           git push
-          cat "$RUNNER_TEMP/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$summary" >> "$GITHUB_STEP_SUMMARY"

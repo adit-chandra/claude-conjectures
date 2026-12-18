@@ -227,7 +227,7 @@ Bacteria · Mobile elements · Horizontal transfer · Gene evolution · Gut · M
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 3)
 
 ---
 

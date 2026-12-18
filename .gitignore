@@ -1,12 +1,16 @@
 # Everything the sync generates is tracked on purpose, including data/ (see SYNC.md).
 # Only local leftovers are ignored.
 
-# interrupted downloads
+# temporary sync trees and interrupted downloads
+/.sync-*/
 *.part
+!*.part/
 
 # compiled sync tool
 /sync
+!/sync/
 *.test
+!*.test/
 
 # optional local figure cache (go run ./cmd/sync -asset-cache .cache)
 /.cache/
@@ -16,4 +20,5 @@
 .idea/
 .vscode/
 *.swp
+!*.swp/
 .claude/settings.local.json

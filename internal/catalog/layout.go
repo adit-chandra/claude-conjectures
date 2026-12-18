@@ -17,9 +17,9 @@ var (
 	addressRE  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 	pagePathRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*){0,3}$`)
 	nonSlugRE  = regexp.MustCompile(`[^a-z0-9]+`)
-	// top-level names a catalog or page may not take
-	reserved = map[string]bool{"data": true, "cmd": true, "internal": true, "findings": true,
-		"readme": true, "images": true, ".github": true, ".git": true}
+	// Protect hand-written files, the home snapshot (index.html), and excluded routes.
+	reserved = set("data", "cmd", "internal", "findings", "readme", "images", ".github", ".git",
+		"sync", "index", "oauth", "search", "yours")
 )
 
 func roman(n int) string {
@@ -105,11 +105,27 @@ type Layout struct {
 func NewLayout(index *Index, pagePaths []string) (*Layout, error) {
 	l := &Layout{ConjDir: map[string]string{}, ConjChapter: map[string]*Chapter{}, ConjPosition: map[string]int{},
 		Pages: map[string]string{}, siteToRepo: map[string]string{"/": "README.md"}}
+	outputs := map[string]string{"readme.md": "/"}
+	register := func(route, file string) error {
+		if _, exists := l.siteToRepo[route]; exists {
+			return fmt.Errorf("duplicate site route %q", route)
+		}
+		key := strings.ToLower(file) // Also keep distinct files on case-insensitive volumes.
+		if previous, exists := outputs[key]; exists {
+			return fmt.Errorf("routes %q and %q both generate %q", previous, route, file)
+		}
+		l.siteToRepo[route] = file
+		outputs[key] = route
+		return nil
+	}
 	cols := append([]Collection(nil), index.Collections...)
 	sort.SliceStable(cols, func(i, j int) bool { return cols[i].Body.Number < cols[j].Body.Number })
 	byID := map[string]*Catalog{}
 	addresses := map[string]bool{}
 	for _, raw := range cols {
+		if strings.TrimSpace(raw.ID) == "" || byID[raw.ID] != nil {
+			return nil, fmt.Errorf("empty or duplicate catalog id %q", raw.ID)
+		}
 		addr := raw.Body.Address
 		if !addressRE.MatchString(addr) || reserved[addr] || addresses[addr] {
 			return nil, fmt.Errorf("unusable catalog address %q", addr)
@@ -125,20 +141,24 @@ func NewLayout(index *Index, pagePaths []string) (*Layout, error) {
 			}
 			ch := &Chapter{Catalog: cat, ID: s.ID, Title: s.Title, Number: n + 1, Dir: fmt.Sprintf("%s/%0*d-%s", addr, width, n+1, s.ID)}
 			cat.Chapters = append(cat.Chapters, ch)
-			l.siteToRepo["/"+addr+"/"+s.ID] = ch.Readme()
+			if err := register("/"+addr+"/"+s.ID, ch.Readme()); err != nil {
+				return nil, err
+			}
 		}
 		byID[cat.ID] = cat
 		l.Catalogs = append(l.Catalogs, cat)
-		l.siteToRepo["/"+addr] = cat.Readme()
+		if err := register("/"+addr, cat.Readme()); err != nil {
+			return nil, err
+		}
 	}
 	for i := range index.Conjectures {
 		conj := &index.Conjectures[i]
-		if !idRE.MatchString(conj.ID) {
-			return nil, fmt.Errorf("unusable conjecture id %q", conj.ID)
+		if !idRE.MatchString(conj.ID) || l.ConjDir[conj.ID] != "" {
+			return nil, fmt.Errorf("invalid or duplicate conjecture id %q", conj.ID)
 		}
 		cat := byID[conj.Collection]
 		if cat == nil {
-			continue // not part of a published catalog
+			return nil, fmt.Errorf("conjecture %q references unknown collection %q", conj.ID, conj.Collection)
 		}
 		var chapter *Chapter
 		for _, ch := range cat.Chapters {
@@ -173,12 +193,17 @@ func NewLayout(index *Index, pagePaths []string) (*Layout, error) {
 		l.ConjDir[conj.ID] = dir
 		l.ConjChapter[conj.ID] = chapter
 		l.ConjPosition[conj.ID] = len(chapter.Conjectures)
-		l.siteToRepo["/"+cat.Address+"/"+conj.ID] = dir + "/README.md"
+		if err := register("/"+cat.Address+"/"+conj.ID, l.ConjReadme(conj.ID)); err != nil {
+			return nil, err
+		}
 	}
 	sorted := append([]string(nil), pagePaths...)
 	sort.Strings(sorted)
-	for _, p := range sorted {
+	for i, p := range sorted {
 		if p == "" {
+			if i > 0 {
+				return nil, fmt.Errorf("duplicate home page")
+			}
 			continue
 		}
 		top := strings.SplitN(p, "/", 2)[0]
@@ -192,7 +217,9 @@ func NewLayout(index *Index, pagePaths []string) (*Layout, error) {
 			}
 		}
 		l.Pages[p] = file
-		l.siteToRepo["/"+p] = file
+		if err := register("/"+p, file); err != nil {
+			return nil, err
+		}
 	}
 	return l, nil
 }

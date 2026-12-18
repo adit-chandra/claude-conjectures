@@ -171,7 +171,7 @@ Eukaryotic viruses · Invertebrates · Mobile elements · RNA-guided systems · 
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 3)
 
 ---
 

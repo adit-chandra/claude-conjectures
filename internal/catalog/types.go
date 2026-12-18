@@ -52,6 +52,8 @@ type Conjecture struct {
 
 // Page is one version of one conjecture (data/c/<id>/v<n>/page.json).
 type Page struct {
+	Format  int    `json:"format"`
+	Schema  int    `json:"schema"`
 	ID      string `json:"id"`
 	Version int    `json:"version"`
 	Status  string `json:"status"`

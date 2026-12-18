@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -17,13 +18,16 @@ import (
 	"golang.org/x/net/html"
 )
 
-// Static pages that the sitemap may not list.
-var defaultPages = []string{"about", "grants-faq", "grant-terms", "methods"}
+// Static pages that the sitemap may not list and their identifying heading text.
+var defaultPages = map[string]string{
+	"":            "claude conjectures",
+	"about":       "about",
+	"grants-faq":  "grants faq",
+	"grant-terms": "program terms",
+	"methods":     "methods",
+}
 
-var (
-	buildIDRE = regexp.MustCompile(`data-build-id="([0-9a-f]{6,64})"`)
-	locRE     = regexp.MustCompile(`<loc>\s*` + regexp.QuoteMeta(Site) + `/([^<\s]*)</loc>`)
-)
+var buildIDRE = regexp.MustCompile(`data-build-id="([0-9a-f]{6,64})"`)
 
 // PagesMeta records which build of the site the stored page snapshots came from.
 type PagesMeta struct {
@@ -38,10 +42,62 @@ func pageSnapshot(repo, page string) string {
 	return filepath.Join(repo, "data", "pages", filepath.FromSlash(page)+".html")
 }
 
-func LoadPagesMeta(repo string) PagesMeta {
+func LoadPagesMeta(repo string) (PagesMeta, error) {
 	var meta PagesMeta
-	readJSON(filepath.Join(repo, "data", "pages", "meta.json"), &meta)
-	return meta
+	dir := filepath.Join(repo, "data", "pages")
+	err := readJSON(filepath.Join(dir, "meta.json"), &meta)
+	if os.IsNotExist(err) {
+		entries, dirErr := os.ReadDir(dir)
+		if os.IsNotExist(dirErr) || (dirErr == nil && len(entries) == 0) {
+			return meta, nil // first sync, or no snapshots yet
+		}
+	}
+	if err != nil {
+		return PagesMeta{}, fmt.Errorf("data/pages/meta.json: %w", err)
+	}
+	seen := make(map[string]bool)
+	for _, page := range meta.Pages {
+		if seen[page] || !staticPath(page) {
+			return PagesMeta{}, fmt.Errorf("data/pages/meta.json: duplicate or invalid page %q", page)
+		}
+		seen[page] = true
+	}
+	if !seen[""] {
+		return PagesMeta{}, errors.New("data/pages/meta.json: missing home page")
+	}
+	return meta, nil
+}
+
+func staticPath(page string) bool {
+	top, _, _ := strings.Cut(page, "/")
+	return page == "" || pagePathRE.MatchString(page) && !reserved[top]
+}
+
+func sitemapPages() ([]string, error) {
+	raw, err := get("sitemap.xml")
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return nil, errors.New("sitemap not found")
+	}
+	var sitemap struct {
+		XMLName xml.Name `xml:"urlset"`
+		URLs    []string `xml:"url>loc"`
+	}
+	if err := xml.Unmarshal(raw, &sitemap); err != nil {
+		return nil, err
+	}
+	var pages []string
+	for _, loc := range sitemap.URLs {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(loc), Site+"/"); ok {
+			pages = append(pages, strings.TrimRight(p, "/"))
+		}
+	}
+	if len(pages) == 0 {
+		return nil, errors.New("sitemap lists no site URLs")
+	}
+	return pages, nil
 }
 
 func findChrome() string {
@@ -66,7 +122,7 @@ func findChrome() string {
 
 // renderPage loads a page in headless Chrome and returns the contents of <main id="view">,
 // without the site footer. The static pages are drawn by JavaScript, so a plain GET is not enough.
-func renderPage(chrome, page string, noSandbox bool) (string, error) {
+func renderPage(chrome, page string) (string, error) {
 	profile, err := os.MkdirTemp("", "conjectures-chrome-")
 	if err != nil {
 		return "", err
@@ -74,9 +130,6 @@ func renderPage(chrome, page string, noSandbox bool) (string, error) {
 	defer os.RemoveAll(profile)
 	args := []string{"--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions",
 		"--user-data-dir=" + profile, "--virtual-time-budget=10000", "--dump-dom"}
-	if noSandbox {
-		args = append(args, "--no-sandbox")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, chrome, append(args, Site+"/"+page)...).Output()
@@ -87,20 +140,45 @@ func renderPage(chrome, page string, noSandbox bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	main := findNode(doc, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "main" })
+	main := findNode(doc, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "main" && attr(n, "id") == "view"
+	})
 	if main == nil {
-		return "", errors.New("no <main> element")
+		return "", errors.New("missing main#view")
+	}
+	// A maintenance or soft-404 page can also contain a heading and paragraph.
+	// Require the site's content container and check known routes' headings.
+	content := findNode(main, func(n *html.Node) bool {
+		if page == "" {
+			return hasClass(n, "home")
+		}
+		return n.Type == html.ElementNode && n.Data == "article"
+	})
+	if content == nil {
+		return "", errors.New("missing page content")
+	}
+	title := findNode(content, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "h1" })
+	expected := defaultPages[page]
+	if name, ok := strings.CutPrefix(page, "methods/"); ok {
+		expected = name
+	}
+	if title == nil || strings.TrimSpace(textOf(title)) == "" ||
+		!strings.Contains(strings.ToLower(textOf(title)), expected) {
+		return "", errors.New("missing or unexpected page heading")
+	}
+	if findNode(content, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "p" && strings.TrimSpace(textOf(n)) != ""
+	}) == nil {
+		return "", errors.New("missing page text")
 	}
 	var buf bytes.Buffer
 	for c := main.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == html.ElementNode && c.Data == "footer" {
 			continue
 		}
-		html.Render(&buf, c)
-	}
-	if findNode(main, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "h1" }) == nil ||
-		findNode(main, func(n *html.Node) bool { return n.Type == html.ElementNode && n.Data == "p" }) == nil {
-		return "", errors.New("page did not render any content")
+		if err := html.Render(&buf, c); err != nil {
+			return "", err
+		}
 	}
 	return buf.String() + "\n", nil
 }
@@ -117,10 +195,37 @@ func findNode(n *html.Node, match func(*html.Node) bool) *html.Node {
 	return nil
 }
 
+var errPageNotFound = errors.New("page not found")
+
+func refreshSnapshot(repo, chrome, page string) (bool, error) {
+	if page != "" {
+		body, err := get(page)
+		if err != nil {
+			return false, err
+		}
+		if body == nil {
+			return false, errPageNotFound
+		}
+	}
+	var err error
+	for range 3 {
+		var content string
+		content, err = renderPage(chrome, page)
+		if err == nil {
+			return writeFile(pageSnapshot(repo, page), []byte(content))
+		}
+	}
+	return false, err
+}
+
 // FetchPages refreshes the snapshots of the static pages (about, methods, ...) when the site
 // has been rebuilt since the last sync. Failures here never stop a sync: old snapshots are kept.
 func FetchPages(repo string, index *Index, full bool, logf func(string, ...any)) (changed bool) {
-	meta := LoadPagesMeta(repo)
+	meta, err := LoadPagesMeta(repo)
+	if err != nil {
+		logf("warning: %v", err)
+		return false
+	}
 	home, err := get("")
 	if err != nil || home == nil {
 		logf("warning: could not load the home page, keeping existing static pages (%v)", err)
@@ -150,70 +255,56 @@ func FetchPages(repo string, index *Index, full bool, logf func(string, ...any))
 	for _, c := range index.Collections {
 		catalogs[c.Body.Address] = true
 	}
-	set := map[string]bool{"": true}
-	for _, p := range defaultPages {
-		set[p] = true
+	previous := set(meta.Pages...)
+	listed := map[string]bool{}
+	for p := range defaultPages {
+		listed[p] = true
 	}
-	for _, p := range meta.Pages {
-		set[p] = true
+	discovered, sitemapErr := sitemapPages()
+	if sitemapErr != nil {
+		logf("warning: sitemap discovery failed: %v", sitemapErr)
+		buildID = "" // retry discovery on the next sync
 	}
-	if sitemap, err := get("sitemap.xml"); err == nil && sitemap != nil {
-		for _, m := range locRE.FindAllSubmatch(sitemap, -1) {
-			p := strings.Trim(string(m[1]), "/")
-			if p == "" || (pagePathRE.MatchString(p) && !catalogs[strings.SplitN(p, "/", 2)[0]]) {
-				set[p] = true
-			}
+	for _, p := range discovered {
+		listed[p] = true
+	}
+	pages := append([]string(nil), meta.Pages...)
+	for p := range listed {
+		if !previous[p] {
+			pages = append(pages, p)
 		}
-	}
-	var pages []string
-	for p := range set {
-		pages = append(pages, p)
 	}
 	sort.Strings(pages)
 
-	ok := true
 	var kept []string
 	for _, p := range pages {
 		top := strings.SplitN(p, "/", 2)[0]
-		if p != "" && (!pagePathRE.MatchString(p) || catalogs[top] || reserved[top]) {
+		if !staticPath(p) || catalogs[top] {
 			continue
 		}
-		if p != "" {
-			if body, err := get(p); err == nil && body == nil {
-				continue // the page no longer exists on the site
-			}
-		}
-		var content string
-		var err error
-		for attempt := 0; attempt < 3; attempt++ {
-			if content, err = renderPage(chrome, p, attempt > 0 && os.Getenv("CI") != ""); err == nil {
-				break
-			}
+		did, err := refreshSnapshot(repo, chrome, p)
+		if err == errPageNotFound && sitemapErr == nil && !listed[p] {
+			// Only retire a snapshot when both sitemap and HTTP agree.
+			changed = true
+			continue
 		}
 		if err != nil {
-			logf("warning: could not render /%s: %v", p, err)
-			if _, statErr := os.Stat(pageSnapshot(repo, p)); statErr == nil {
-				kept = append(kept, p) // keep the previous snapshot
+			logf("warning: could not refresh /%s: %v", p, err)
+			buildID = "" // retry even if the site build stays the same
+			if !previous[p] {
+				if p == "" { // never publish metadata without a home snapshot
+					return false
+				}
+				continue
 			}
-			ok = false
-			continue
-		}
-		did, err := writeFile(pageSnapshot(repo, p), []byte(content))
-		if err != nil {
-			logf("warning: %v", err)
-			ok = false
-			continue
 		}
 		changed = changed || did
 		kept = append(kept, p)
-	}
-	if !ok {
-		buildID = "" // try again on the next sync
 	}
 	raw, _ := json.Marshal(PagesMeta{BuildID: buildID, Pages: kept})
 	if err := writeJSON(filepath.Join(repo, "data", "pages", "meta.json"), raw); err != nil {
 		logf("warning: %v", err)
 	}
-	logf("pages: rendered %d static page(s) from site build %.12s", len(kept), buildID)
+	logf("pages: keeping %d static page(s) from site build %.12s", len(kept), buildID)
 	return changed
 }

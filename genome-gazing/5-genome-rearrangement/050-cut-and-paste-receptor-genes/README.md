@@ -184,7 +184,7 @@ Invertebrates · Genome rearrangement · Mobile elements · Immunity and defense
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 4)
 
 ---
 

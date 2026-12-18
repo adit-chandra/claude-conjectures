@@ -1,14 +1,15 @@
 package catalog
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,10 +22,8 @@ type BuildOptions struct {
 
 var (
 	imageLineRE = regexp.MustCompile(`^!\[.*\]\(([^)\s]+)\)\s*$`)
-	imageRefRE  = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)\)`)
-	citeRE      = regexp.MustCompile(`\[(\d{1,3})\]`)
-	refItemRE   = regexp.MustCompile(`(?m)^(\d{1,3})\. `)
-	notCaption  = regexp.MustCompile(`^(!\[|[-*+] |\d+\. |#|\||>|\*\*Limitations)`)
+
+	notCaption = regexp.MustCompile(`^(!\[|[-*+] |\d+\. |#|\||>|\*\*Limitations)`)
 )
 
 const fallbackIntro = "Claude Conjectures is an open catalog of candidate discoveries in biology, made by Anthropic’s molecular biology team and teams of Claude agents searching public scientific data."
@@ -41,17 +40,13 @@ type builder struct {
 	logf   func(string, ...any)
 }
 
-// Build regenerates every Markdown file and figure from data/. It is deterministic:
-// the same data/ always produces the same tree.
-func Build(repo string, opts BuildOptions, logf func(string, ...any)) error {
-	index, err := LoadIndex(repo)
+// generate writes into a disposable staging directory. Only a checked build
+// can be published to the checkout.
+func generate(repo string, index *Index, opts BuildOptions, logf func(string, ...any)) error {
+	meta, err := LoadPagesMeta(repo)
 	if err != nil {
 		return err
 	}
-	if index == nil {
-		return fmt.Errorf("no data/index.json in %s; run a sync first", repo)
-	}
-	meta := LoadPagesMeta(repo)
 	layout, err := NewLayout(index, meta.Pages)
 	if err != nil {
 		return err
@@ -60,14 +55,11 @@ func Build(repo string, opts BuildOptions, logf func(string, ...any)) error {
 		conj: map[string]*Conjecture{}, files: map[string][]byte{}, assets: map[string]string{}, logf: logf}
 	for i := range index.Conjectures {
 		c := &index.Conjectures[i]
-		if _, ok := layout.ConjDir[c.ID]; !ok {
-			continue
-		}
-		var page Page
-		if err := readJSON(filepath.Join(repo, "data", filepath.FromSlash(versionPath(c, currentVersion(c)))), &page); err != nil {
+		page, err := loadPage(repo, c, currentVersion(c))
+		if err != nil {
 			return fmt.Errorf("conjecture %s: %w", c.ID, err)
 		}
-		b.pages[c.ID] = &page
+		b.pages[c.ID] = page
 		b.conj[c.ID] = c
 	}
 
@@ -100,9 +92,29 @@ func (b *builder) put(file, text string) {
 // write stores the generated files, fetches missing figures, and deletes files that an
 // earlier run generated but this one did not.
 func (b *builder) write() error {
-	manifestPath := filepath.Join(b.repo, "data", "manifest.json")
+	manifestPath := filepath.Join(b.repo, manifestFile)
 	var old []string
-	readJSON(manifestPath, &old)
+	if err := readJSON(manifestPath, &old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	// A title or chapter change can move a figure without changing its bytes.
+	// Reuse only retired assets, and verify the new path's digest and size below.
+	moved := map[string]string{}
+	for _, file := range old {
+		if b.assets[file] != "" || !assetExt[path.Ext(file)] {
+			continue
+		}
+		src := filepath.Join(b.repo, file)
+		data, err := os.ReadFile(src)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		moved[fmt.Sprintf("%x", sha256.Sum256(data))] = src
+	}
 
 	var current []string
 	written := 0
@@ -123,7 +135,8 @@ func (b *builder) write() error {
 	}
 	sort.Strings(assetPaths)
 	for _, file := range assetPaths {
-		how, err := ensureAsset(filepath.Join(b.repo, filepath.FromSlash(file)), b.assets[file], b.opts.AssetCache, b.opts.Offline)
+		dest := filepath.Join(b.repo, file)
+		how, err := ensureAsset(dest, b.assets[file], b.opts, moved)
 		if err != nil {
 			return err
 		}
@@ -138,12 +151,14 @@ func (b *builder) write() error {
 	}
 	removed := 0
 	for _, file := range old {
-		if keep[file] || strings.Contains(file, "..") || path.IsAbs(file) {
+		if keep[file] {
 			continue
 		}
 		full := filepath.Join(b.repo, filepath.FromSlash(file))
-		if os.Remove(full) == nil {
+		if err := os.Remove(full); err == nil {
 			removed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 		removeEmptyParents(filepath.Dir(full), b.repo)
 	}
@@ -215,48 +230,41 @@ func (b *builder) conjectureReadme(c *Conjecture) (string, error) {
 		if skipFiles[f.Name] {
 			continue
 		}
-		if !fileNameRE.MatchString(f.Name) || !assetExt[strings.ToLower(path.Ext(f.Name))] || strings.Contains(f.Name, "..") {
-			return "", fmt.Errorf("unexpected file name %q", f.Name)
-		}
-		if !filePathRE.MatchString(f.Path) {
-			return "", fmt.Errorf("unexpected file path %q", f.Path)
-		}
 		names[f.Name] = true
 		b.assets[dir+"/"+f.Name] = f.Path
 	}
 
-	refCount := 0
-	for _, bl := range page.Body.Blocks {
+	refs := map[string]bool{}
+	blocks := append([]Block(nil), page.Body.Blocks...)
+	for i, bl := range blocks {
 		if bl.Label == "references" {
-			refCount += len(refItemRE.FindAllString(bl.Markdown, -1))
+			anchored, err := anchorReferences(strings.TrimSpace(bl.Markdown), refs)
+			if err != nil {
+				return "", err
+			}
+			blocks[i].Markdown = anchored
 		}
 	}
 
 	var out []string
 	add := func(s ...string) { out = append(out, s...) }
-	title := page.Body.Title
-	if title == "" {
-		title = c.Title
-	}
-	add("# "+title,
+	add("# "+page.Body.Title,
 		b.breadcrumb(file, [2]string{cat.Label(), cat.Readme()}, [2]string{chapter.Label(), chapter.Readme()},
 			[2]string{"Conjecture " + roman(b.layout.ConjPosition[c.ID]), ""}),
 		fmt.Sprintf("**Status:** %s · [View on conjectures.claude.com](%s)", statusLabel(c.Status), siteURL))
 
 	figure, evidence := 0, 0
 	group := ""
-	for _, bl := range page.Body.Blocks {
+	for _, bl := range blocks {
 		body := strings.TrimSpace(bl.Markdown)
-		for _, m := range imageRefRE.FindAllStringSubmatch(body, -1) {
-			if !names[m[1]] {
-				return "", fmt.Errorf("block %s refers to unknown image %q", bl.ID, m[1])
-			}
+		if err := checkImages(body, names); err != nil {
+			return "", fmt.Errorf("block %s: %w", bl.ID, err)
 		}
 		if bl.Label != "outcome" {
 			body = numberFigures(body, &figure)
 		}
 		if bl.Label != "references" {
-			body = linkCitations(body, refCount)
+			body = linkCitations(body, refs)
 		}
 		heading := strings.TrimSpace(bl.Heading)
 		startGroup := func(name string) {
@@ -286,7 +294,7 @@ func (b *builder) conjectureReadme(c *Conjecture) (string, error) {
 		case "questions":
 			add("## "+orDefault(heading, "Potential follow-ups"), body)
 		case "references":
-			add("## "+orDefault(heading, "References"), refItemRE.ReplaceAllString(body, `$1. <a id="ref-$1"></a>`))
+			add("## "+orDefault(heading, "References"), body)
 		case "data":
 			startGroup("Data")
 			if heading != "" {
@@ -321,6 +329,9 @@ func (b *builder) conjectureReadme(c *Conjecture) (string, error) {
 	for i := len(versions) - 1; i >= 0; i-- {
 		v := versions[i]
 		line := fmt.Sprintf("- %s (version %d)", longDate(v.Date), i+1)
+		if v.Version != i+1 {
+			line = fmt.Sprintf("- %s (public release %d, source version %d)", longDate(v.Date), i+1, v.Version)
+		}
 		if note := strings.TrimSpace(v.Note); note != "" {
 			line += ": " + note
 		}
@@ -360,41 +371,6 @@ func numberFigures(md string, counter *int) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// linkCitations turns "[3]" into a link to reference 3. Bracketed numbers that are part of
-// something else (an image, an existing link, a sequence motif such as "E[2]") are left alone.
-func linkCitations(md string, refCount int) string {
-	var b strings.Builder
-	last := 0
-	for _, m := range citeRE.FindAllStringSubmatchIndex(md, -1) {
-		start, end := m[0], m[1]
-		n, _ := strconv.Atoi(md[m[2]:m[3]])
-		if n < 1 || n > refCount {
-			continue
-		}
-		if start > 0 {
-			prev := md[start-1]
-			if prev == '!' || prev == '\\' || isWordByte(prev) {
-				continue
-			}
-		}
-		if end < len(md) && (md[end] == '(' || isWordByte(md[end])) {
-			continue
-		}
-		if end < len(md) && md[end] == ':' && (start == 0 || md[start-1] == '\n') {
-			continue // a link reference definition
-		}
-		b.WriteString(md[last:start])
-		fmt.Fprintf(&b, "[[%d]](#ref-%d)", n, n)
-		last = end
-	}
-	b.WriteString(md[last:])
-	return b.String()
-}
-
-func isWordByte(c byte) bool {
-	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // ---- catalog, chapter and top-level pages ----
@@ -537,7 +513,11 @@ func (b *builder) staticPages(meta PagesMeta) (map[string]string, []string, erro
 		}
 		titles[p] = orDefault(title, p)
 		for _, img := range images {
-			b.files[path.Join(path.Dir(file), img.Path)] = []byte(img.SVG)
+			dest := path.Join(path.Dir(file), img.Path)
+			if _, duplicate := b.files[dest]; duplicate {
+				return nil, nil, fmt.Errorf("duplicate static image path %s", dest)
+			}
+			b.files[dest] = []byte(img.SVG)
 		}
 		b.put(file, strings.TrimRight(md, "\n")+"\n\n---\n\n*Source: <"+Site+"/"+p+">*")
 	}

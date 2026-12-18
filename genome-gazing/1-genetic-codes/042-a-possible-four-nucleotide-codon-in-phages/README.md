@@ -202,7 +202,7 @@ Phages · Code and translation · Freshwater · Phages and archaeal viruses · G
 
 ## Versions
 
-- December 17, 2026 (version 1)
+- December 17, 2026 (public release 1, source version 2)
 
 ---
 
