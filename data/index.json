@@ -1,6 +1,6 @@
 {
  "format": 1,
- "revision": 1797526935,
+ "revision": 1797648045,
  "collections": [
   {
    "id": "1",
@@ -11093,7 +11093,7 @@
   },
   {
    "id": "233",
-   "current_version": 2,
+   "current_version": 3,
    "first_version": 2,
    "status": "conjecture",
    "collection": "1",
@@ -11118,7 +11118,7 @@
     "short": "Sleep slow waves in MRI",
     "text": "Ordinary MRI scans could pick up electrical activity in the sleeping brain directly, rather than through blood flow."
    },
-   "figure": "c/233/v2/files/71cf5050f93f7f23717e83cbd177ddc651e78cbfea01bbbf28cad2c1729f93ab-44177/figure.svg",
+   "figure": "c/233/v3/files/71cf5050f93f7f23717e83cbd177ddc651e78cbfea01bbbf28cad2c1729f93ab-44177/figure.svg",
    "versions": [
     {
      "version": 2,
@@ -11126,6 +11126,13 @@
      "kind": "first",
      "date": "2026-12-17T16:21:23Z",
      "note": ""
+    },
+    {
+     "version": 3,
+     "path": "c/233/v3/page.json",
+     "kind": "update",
+     "date": "2026-12-19T02:40:45Z",
+     "note": "Added earlier work on neuronal current MRI, details of the method and the outcomes of further tests, following feedback from readers. Corrected what the EEG swap shows."
     }
    ]
   },
